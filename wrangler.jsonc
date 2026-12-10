@@ -1,0 +1,30 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "506-archive",
+  "main": "cloudflare/src/worker.js",
+  "compatibility_date": "2026-12-10",
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": {
+    "directory": "./frontend/dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": true
+  },
+  "kv_namespaces": [
+    {
+      "binding": "SITE",
+      "id": "REPLACE_WITH_KV_ID"
+    }
+  ],
+  "vars": {
+    "AUTH_COOKIE_SAMESITE": "Lax",
+    "AUTH_COOKIE_SECURE": "true",
+    "AUTH_STRICT": "false",
+    "MAX_FILE_SIZE_MB": "10",
+    "MAX_FILES_PER_UPLOAD": "10",
+    "MAX_TOTAL_MB": "60"
+  },
+  "observability": {
+    "enabled": true
+  }
+}

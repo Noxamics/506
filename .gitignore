@@ -31,6 +31,8 @@ laravel-original/bootstrap/cache/
 
 # Tooling
 coverage/
+.wrangler/
+.dev.vars
 .vercel/
 *.log
 .DS_Store

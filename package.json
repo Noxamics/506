@@ -2,12 +2,30 @@
   "name": "506-archive",
   "version": "1.0.0",
   "private": true,
-  "description": "506 private memory archive — React + Express + Prisma + PostgreSQL",
+  "type": "module",
+  "description": "506 private memory archive — React + Cloudflare Worker + KV",
   "scripts": {
     "dev:frontend": "npm --prefix frontend run dev",
     "dev:backend": "npm --prefix backend run dev",
+    "dev:worker": "npm run build && wrangler dev",
     "build": "npm --prefix frontend run build",
+    "deploy": "npm run build && wrangler deploy",
+    "cf:create-kv": "node cloudflare/scripts/create-kv.mjs",
+    "seed:cloudflare": "node cloudflare/scripts/export-seed.mjs --force",
     "test": "npm --prefix backend run test",
+    "test:worker": "node --test cloudflare/tests/*.test.js",
     "install:all": "npm --prefix backend install && npm --prefix frontend install"
+  },
+  "dependencies": {
+    "bcryptjs": "^3.0.3",
+    "fflate": "^0.8.4"
+  },
+  "devDependencies": {
+    "pg": "^8.23.1",
+    "wrangler": "^4.173.0"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true,
+    "workerd@1.20261208.1": true
   }
 }

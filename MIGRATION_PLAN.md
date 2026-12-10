@@ -1,10 +1,15 @@
 # MIGRATION PLAN — 506 Archive
 
-> Laravel → React (Vite) + Express.js + PostgreSQL (Supabase) + Prisma
+> Laravel → React (Vite) + Cloudflare Worker + Cloudflare KV
 
 Dokumen ini adalah hasil audit proyek Laravel di folder `506` dan rencana migrasinya.
 Source Laravel asli **tidak dihapus**; seluruhnya dipindahkan ke `laravel-original/`
 sebagai arsip dan referensi.
+
+Jalur produksi yang dipakai sekarang adalah **satu Cloudflare Worker** yang
+menyajikan build React dan API, dengan metadata serta foto di **Cloudflare KV**.
+Backend Express + Prisma + PostgreSQL tetap disimpan di `backend/` sebagai
+referensi/development lokal, tetapi tidak dipakai di produksi.
 
 ---
 
@@ -109,14 +114,20 @@ Laravel 13 (PHP 8.3+)
 ## 4. Arsitektur Baru
 
 ```
-project/
+506/
 ├── frontend/                 React 19 + Vite + React Router + Axios
-│   └── Cloudflare Pages (static build)
-├── backend/                  Express 4 + Prisma + Zod
+│   └── dist/                 build statis, diunggah sebagai assets Worker
+├── cloudflare/               Worker produksi
+│   ├── src/                  API, auth, state KV, upload/gambar, serializer
+│   ├── seed/                 state.json + images.js (data awal)
+│   ├── scripts/              export seed + create KV namespace
+│   └── tests/                unit test + e2e lokal
+├── backend/                  Express 4 + Prisma + Zod (lokal/referensi)
 │   ├── src/
 │   ├── prisma/
-│   └── api/index.js          entrypoint alternatif Vercel Functions
+│   └── api/index.js
 ├── laravel-original/         arsip source Laravel (tidak diubah)
+├── wrangler.jsonc            Worker, assets, KV binding SITE
 ├── MIGRATION_PLAN.md
 ├── README.md
 └── .gitignore
@@ -124,40 +135,59 @@ project/
 
 ```
 Browser (React)
-  │  HTTPS + JWT httpOnly cookie (atau Bearer untuk tooling)
+  │  HTTPS + cookie httpOnly 506_token, satu origin
   ▼
-Express API (Render Node / Vercel Functions)
-  ├─ Helmet, CORS, rate limit
-  ├─ Zod validation
-  ├─ JWT auth middleware + ownership guard
-  ├─ Prisma ORM
-  ├─ Supabase Storage (private bucket) / local disk saat development
-  └─ Supabase PostgreSQL (connection pooler)
+Cloudflare Worker (506-archive)
+  ├─ assets: frontend/dist (SPA fallback)
+  ├─ /api/*: routing API arsip
+  ├─ auth: PBKDF2 (default) / bcrypt opsional, session HMAC-SHA256
+  ├─ state: KV binding SITE → users, albums, photos, counters
+  └─ foto: KV uploads/... atau gambar seed yang dibundel
 ```
 
-### Pemetaan Laravel → React/Express
+Karena frontend dan API satu origin, `VITE_API_URL` boleh kosong dan tidak ada
+CORS/cookie lintas domain. Backend Express lama tetap bisa dijalankan untuk
+development lokal dengan proxy Vite.
 
-| Laravel | React | Express |
+### Pemetaan Laravel → React/Worker
+
+| Laravel | React | Worker |
 |---|---|---|
-| `routes/web.php` | React Router (`App.jsx`) | `src/routes/*.js` |
-| `AuthController` | `LoginPage`, `AuthContext` | `authController`, `authService` |
+| `routes/web.php` | React Router (`App.jsx`) | routing di `cloudflare/src/worker.js` |
+| `AuthController` | `LoginPage`, `AuthContext` | `handleLogin`/`handleMe` + `auth.js` |
 | `MemoryController@home` | `HomePage` | `GET /api/home` |
 | `MemoryController@timeline` | `TimelinePage` | `GET /api/timeline` |
-| `AlbumController` | `AlbumsPage`, `AlbumFormPage` (create/edit) | `albumController`, `albumService` |
-| `PhotoController` | `AlbumShowPage`, `PhotoViewer`, `PhotoUploadModal` | `photoController`, `photoService` |
+| `AlbumController` | `AlbumsPage`, `AlbumFormPage` (create/edit) | `handleAlbums`/`handleAlbum` |
+| `PhotoController` | `AlbumShowPage`, `PhotoViewer`, `PhotoUploadModal` | `handleUpload`, `handleDownload`, `handleImage` |
 | Blade layout | `SiteLayout`, `Topbar`, `Footer` | — |
-| Blade partials/forms | Reusable React components | Zod schemas |
-| `@csrf` + session | JWT cookie + CORS credentials | `authMiddleware`, `cookie-parser` |
-| Eloquent models/relations | — | Prisma models + `include` |
-| Eloquent validation | HTML5 + inline messages | Zod schemas |
-| `Storage::disk('local')` | — | `storageService` (Supabase/local) |
-| `ZipArchive` | — | `archiver` |
-| `abort(403/404)` | error toast / redirect | `AppError`, centralized error handler |
+| Blade partials/forms | Reusable React components | `validators.js` |
+| `@csrf` + session | cookie session + SameSite | `auth.js` + cookie HMAC |
+| Eloquent models/relations | — | dokumen state KV + serializer |
+| Eloquent validation | HTML5 + inline messages | `validators.js` |
+| `Storage::disk('local')` | — | KV `uploads/...` + seed images |
+| `ZipArchive` | — | `fflate` `zipSync` |
+| `abort(403/404)` | error toast / redirect | `HttpError`, `errorJson` |
 | `session('success')` | Toast context | `{ message }` response |
 
 ---
 
-## 5. Struktur Database Baru
+## 5. Struktur Data
+
+Skema di bawah adalah bentuk relasional yang dipakai backend Express/Prisma
+(referensi dan development lokal). Di produksi Cloudflare, data yang sama
+disimpan sebagai satu dokumen JSON di KV key `state` dengan koleksi `users`,
+`albums`, `photos`, dan `counters`; serializer Worker menghasilkan bentuk API
+yang identik dengan backend lama.
+
+```json
+{
+  "version": 1,
+  "users": [],
+  "albums": [],
+  "photos": [],
+  "counters": { "album": 4, "photo": 5 }
+}
+```
 
 ### `users`
 
@@ -213,62 +243,68 @@ Index: `(album_id, taken_at)`.
 
 ## 6. Autentikasi & Keamanan
 
-- **JWT httpOnly cookie** `506_token`, bukan localStorage, agar token tidak
-  dapat dibaca JavaScript.
-- `SameSite` dapat dikonfigurasi: `lax` untuk localhost, `none` + `Secure`
-  untuk frontend/backend beda domain di produksi.
-- Umur token: 12 jam (tanpa remember), 30 hari (remember).
-- Endpoint login diberi rate limit 10 percobaan / 15 menit.
-- Password diverifikasi dengan `bcryptjs` (implementasi bcrypt murni JS,
-  kompatibel dengan hash `$2y$` Laravel).
+- **Cookie httpOnly** `506_token`, bukan localStorage, agar token tidak dapat
+  dibaca JavaScript. Session ditandatangani **HMAC-SHA256** dengan `AUTH_SECRET`.
+- `SameSite=Lax` karena frontend dan API satu origin; `Secure` aktif di produksi.
+- Umur sesi: 12 jam (tanpa remember), 30 hari (remember).
+- Endpoint login diberi rate limit 10 percobaan / 10 menit per IP.
+- Password default diverifikasi dengan **PBKDF2-SHA256 + salt** (1000 iterasi)
+  agar tetap muat di CPU 10 ms Workers Free. Hash bcrypt Laravel asli tetap
+  disimpan; `AUTH_STRICT=true` memakai bcrypt dan membutuhkan Workers Paid.
 - `password` tidak pernah dikirim ke response.
-- Endpoint album/foto selalu memeriksa `user_id`; ID album/foto milik user lain
+- Endpoint album/foto selalu memeriksa `userId`; ID album/foto milik user lain
   menghasilkan 403/404.
-- CORS hanya mengizinkan origin yang dikonfigurasi, dengan credentials.
-- Helmet, body limit, validasi MIME + magic bytes file upload.
-- Secret dan kredensial hanya lewat environment variables.
-- Rate limit in-memory cocok untuk satu instance; untuk skala besar gunakan
-  Redis/Upstash (didokumentasikan di README).
+- Upload divalidasi **magic bytes** (JPG/PNG/WEBP), bukan hanya MIME/ekstensi.
+- Foto hanya keluar lewat endpoint API ber-auth; KV tidak diekspos langsung.
+- Secret dan kredensial hanya lewat secret Worker/environment variables.
+- Rate limit in-memory hanya per isolate; untuk skala besar perlu Durable Object
+  atau rate limiter terpusat.
 
 ---
 
 ## 7. Upload & Penyimpanan File
 
-Alur baru:
+Alur produksi:
 
-1. Frontend memilih file dan memvalidasi tipe/ukuran (10 MB, 30 file).
+1. Frontend memilih file dan memvalidasi tipe/ukuran (10 MB, maks 10 file,
+   total 60 MB per request).
 2. `POST /api/albums/:id/photos` (multipart) dikirim dengan cookie auth.
-3. Backend memvalidasi MIME (`file-type` magic bytes), ukuran, dan jumlah.
-4. File diunggah ke **Supabase Storage bucket privat** dengan nama unik
-   `archive/{albumId}/{uuid}.{ext}`.
-5. `path` disimpan di tabel `photos`.
-6. Gambar diakses kembali melalui `GET /api/albums/:albumId/photos/:photoId/image`
-   yang memeriksa ownership lalu streaming dari storage. Bucket tetap privat.
+3. Worker memvalidasi magic bytes, ukuran per file, dan total ukuran.
+4. File disimpan ke **KV** dengan key `uploads/{albumId}/{uuid}.{ext}`.
+5. `path` disimpan di dokumen state `photos`.
+6. Gambar diakses lewat `GET /api/albums/:albumId/photos/:photoId/image` yang
+   memeriksa ownership lalu mengambil byte dari KV (atau seed yang dibundel).
 7. Unduhan memakai endpoint yang sama dengan `Content-Disposition`; banyak foto
-   dibungkus ZIP menggunakan `archiver`.
-8. Hapus foto/album menghapus row DB **dan** object storage.
-9. Untuk development tanpa Supabase, `STORAGE_DRIVER=local` menyimpan file di
-   `backend/uploads/` (tetap di luar source control).
+   dibungkus ZIP di memori menggunakan `fflate`.
+8. Hapus foto/album menghapus entri state **dan** nilai KV gambar.
+9. Gambar seed dari Laravel diekspor ke `cloudflare/seed/images.js` sehingga
+   arsip lama tetap tampil tanpa upload ulang.
+10. Data awal dibuat dengan `cloudflare/scripts/export-seed.mjs` dari PostgreSQL
+    lokal `506_new`; ID dan timestamp asli dipertahankan.
 
-Di production tidak ada penyimpanan permanen di filesystem host karena ephemeral/terbatas; file wajib masuk Supabase Storage.
+Batasan Worker (request ~100 MB, memori ~128 MB) membuat 30 × 10 MB tidak aman,
+karena itu batas produksi diturunkan menjadi 10 file / 60 MB total.
 
 ---
 
 ## 8. Rencana Migrasi Data
 
-1. Skema baru dibuat oleh Prisma Migration (bukan `db push`) agar reproducible.
+1. Skema referensi dibuat oleh Prisma Migration (bukan `db push`) agar reproducible.
 2. Script `backend/scripts/migrate-from-laravel.js` membaca database Laravel
-   (`SOURCE_DATABASE_URL`, PostgreSQL) dan:
-   - menyalin `users` (termasuk hash password) dengan ID asli,
-   - menyalin `albums` dan `photos` dengan ID asli,
-   - mereset sequence PostgreSQL agar insert berikutnya tidak bentrok,
-   - menyalin file dari `LARAVEL_STORAGE_PATH` ke storage tujuan (Supabase/local),
-   - mempertahankan `created_at`, `updated_at`, `memory_date`, `taken_at`
-     (timestamp tanpa zona waktu dibaca sebagai wall-clock mentah agar tidak bergeser),
-   - tidak menghapus data sumber.
-3. Verifikasi jumlah row dan sampel hash password.
-4. Script idempotent (upsert) dan mendukung `--dry-run`.
-5. Untuk instalasi baru tanpa data lama, `prisma/seed.js` membuat admin dari
+   (`SOURCE_DATABASE_URL`, PostgreSQL) dan menyalin `users`, `albums`, `photos`
+   dengan ID asli serta file foto ke storage lokal.
+3. Untuk Cloudflare, `cloudflare/scripts/export-seed.mjs` membaca database lokal
+   `506_new` lalu menulis `cloudflare/seed/state.json` dan
+   `cloudflare/seed/images.js` (gambar base64). ID, timestamp, `memory_date`,
+   dan `taken_at` dipertahankan.
+4. Password di-seed sebagai PBKDF2 (dibuat saat ekspor) dan hash bcrypt asli
+   tetap disimpan sebagai cadangan.
+5. Seed hanya dipakai saat KV belum memiliki key `state`; setelah itu KV adalah
+   sumber data produksi.
+6. Verifikasi jumlah row dan sampel gambar dilakukan oleh unit test + e2e Worker.
+7. Script idempotent (upsert/`--force`) dan mendukung `--dry-run` pada jalur
+   Express lama.
+8. Untuk instalasi baru tanpa data lama, `prisma/seed.js` membuat admin dari
    `ADMIN_NAME`/`ADMIN_EMAIL`/`ADMIN_PASSWORD` (tidak ada password hardcoded).
 
 ---
@@ -277,22 +313,23 @@ Di production tidak ada penyimpanan permanen di filesystem host karena ephemeral
 
 | Risiko | Dampak | Mitigasi |
 |---|---|---|
-| Serverless tidak cocok untuk proses permanen | Server tidak bisa listen | `app.js` diekspor, `api/index.js` sebagai handler; Render memakai `server.js` untuk proses Node permanen |
-| Prisma + Supabase pooler | Error "too many connections" | `DATABASE_URL` memakai pooler `?pgbouncer=true&connection_limit=1`, `DIRECT_URL` untuk migration |
-| Cold start | Request pertama lambat | Prisma singleton, region Supabase/Render disamakan; Render Free tidur setelah idle |
-| Cookie lintas domain | Login tidak tersimpan | `SameSite=None; Secure`, CORS credentials, atau proxy rewrite frontend → backend |
-| Bucket Supabase publik | Foto privat bocor | Bucket private; akses hanya lewat endpoint ber-auth |
-| Storage lokal di production ephemeral | File hilang setelah deploy/restart | Wajib `STORAGE_DRIVER=supabase` di produksi |
-| ZIP banyak foto besar | Memory/timeout | Batas 30 × 10 MB, streaming archiver, `MAX_FILES_PER_UPLOAD=10` untuk Render Free |
-| BigInt Prisma | `JSON.stringify` error | Serializer global BigInt → Number |
-| Date-only timezone | Tanggal bergeser 1 hari | Simpan `DATE`, format dengan UTC di frontend |
-| Urutan `taken_at` NULL | Timeline beda urutan | Replikasi `DESC NULLS FIRST`, fallback `created_at` |
-| Rate limit in-memory | Tidak konsisten multi-instance | Dokumentasi Redis/Upstash untuk produksi |
-| Hash Laravel `$2y$` | bcryptjs menolak? | bcryptjs mendukung `$2y$`; diuji dengan hash asli |
-| Tidak ada reset password | Fitur tidak ada sejak awal | Tidak dibuat; tabel disiapkan untuk masa depan |
-| CORS preflight multipart | Upload gagal | `cors` dengan methods/headers eksplisit |
-| EXIF/orientasi foto | Foto tampil miring | Tidak diubah (parity); bisa ditambah auto-rotate di masa depan |
-| Batas gratis Supabase/Render | Kuota, sleep, RAM 512 MB | Dokumentasi batas dan opsi Neon/Fly berbayar |
+| Workers Free CPU 10 ms | Login bcrypt cost 12 timeout | Default PBKDF2 1000 iterasi; bcrypt hanya `AUTH_STRICT=true` + Workers Paid |
+| KV eventual consistency | Perubahan dari perangkat lain telat terlihat | Cache in-memory 2 detik; dokumentasi batas; opsi D1/DO untuk konsistensi kuat |
+| KV satu dokumen state | Write saling menimpa saat bersamaan | Arsip single-user; tulis state setelah validasi; hindari edit paralel |
+| KV free 1 GB / 1000 write per hari | Kuota habis | Arsip kecil; dokumentasi kuota dan backup |
+| Request body Worker ~100 MB, memori ~128 MB | 30 × 10 MB gagal | Batas 10 file / 60 MB per request; `MAX_TOTAL_MB` |
+| ZIP dibuat di memori | Album besar kehabisan memori | ZIP untuk jumlah kecil; dokumentasi batas |
+| Cookie lintas domain | Login tidak tersimpan | Frontend + API satu Worker, `SameSite=Lax`, tanpa CORS |
+| Bucket/KV publik | Foto privat bocor | Tidak ada URL KV langsung; akses hanya lewat endpoint ber-auth |
+| MIME palsu | File berbahaya masuk | Validasi magic bytes, bukan hanya `Content-Type` |
+| BigInt/number | Serializer error | State memakai number; serializer mengonversi eksplisit |
+| Date-only timezone | Tanggal bergeser 1 hari | Simpan `YYYY-MM-DD`, format UTC di frontend |
+| Urutan `takenAt` NULL | Timeline beda urutan | Replikasi aturan backend lama, fallback `createdAt` |
+| Rate limit in-memory | Tidak konsisten multi-isolate | Dokumentasi; opsi rate limiter terpusat |
+| Hash Laravel `$2y$` | Verifikasi gagal | Hash bcrypt asli disimpan; diuji; PBKDF2 untuk default |
+| Deep link SPA | `/albums/3` 404 | `assets.not_found_handling: single-page-application` |
+| Seed images besar | Bundle Worker membengkak | Gambar seed 3 file ~500 KB; foto baru masuk KV |
+| EXIF/orientasi foto | Foto tampil miring | Tidak diubah (parity); bisa ditambah auto-rotate nanti |
 
 ---
 
@@ -305,9 +342,11 @@ Di production tidak ada penyimpanan permanen di filesystem host karena ephemeral
 | 3 | Backend Express: auth, album, foto, storage, download | Selesai — 20 test Vitest lulus |
 | 4 | Frontend React: semua halaman dan komponen | Selesai — build Vite sukses |
 | 5 | Integrasi frontend/backend/DB/storage | Selesai — smoke test via proxy Vite |
-| 6 | Migrasi data lama (user, album, foto, file) | Selesai — 1 user, 7 album, 3 foto tersalin |
+| 6 | Migrasi data lama (user, album, foto, file) | Selesai — 1 user, 2 album, 3 foto tersalin |
 | 7 | Testing API, build frontend, smoke test | Selesai — lihat bagian 11 |
-| 8 | Konfigurasi deployment Cloudflare Pages/Render/Supabase + dokumentasi | Selesai — lihat `README.md` |
+| 8 | Port API ke Cloudflare Worker + KV | Selesai — `cloudflare/src/*`, seed, 8 unit test + e2e lulus |
+| 9 | Deployment satu Worker Cloudflare + dokumentasi | Selesai di repo — deploy menunggu `wrangler login` + KV ID |
+| 10 | Backend Express/Prisma + Supabase (jalur lama) | Dipertahankan sebagai referensi/lokal, bukan produksi |
 
 ---
 
@@ -331,7 +370,7 @@ Di production tidak ada penyimpanan permanen di filesystem host karena ephemeral
 
 ### Foto
 - [x] Upload 1 dan banyak foto
-- [x] Tolak file non-gambar, >10 MB, >30 file
+- [x] Tolak file non-gambar, >10 MB, >10 file, total >60 MB
 - [ ] Preview dan progress upload — verifikasi visual manual
 - [x] Gambar tampil via endpoint privat
 - [x] Caption/tanggal tampil
@@ -358,9 +397,10 @@ Di production tidak ada penyimpanan permanen di filesystem host karena ephemeral
 
 ### Deployment
 - [x] `npm run build` frontend sukses
-- [ ] Prisma migrate sukses di Supabase — diverifikasi lokal; jalankan `migrate deploy` dari mesin lokal
-- [ ] Backend Render merespons `/api/health` — verifikasi setelah deploy
-- [ ] CORS + cookie produksi berfungsi (Pages ↔ Render) — verifikasi setelah deploy
-- [ ] Upload ke Supabase Storage berhasil — verifikasi setelah deploy
-- [ ] `_redirects` Cloudflare Pages terbawa ke `dist` — cek build lokal
-- [x] Environment variables terdokumentasi
+- [x] `wrangler deploy --dry-run` sukses (Worker + assets terbaca)
+- [x] Unit test Worker lulus (`npm run test:worker`)
+- [x] E2E Worker lokal lulus (`cloudflare/tests/e2e.mjs`)
+- [ ] `wrangler login` + `npm run cf:create-kv` — dijalankan pengguna
+- [ ] `wrangler secret put AUTH_SECRET` — dijalankan pengguna
+- [ ] Deploy produksi + verifikasi `/api/health`, login, upload, ZIP, deep link
+- [x] Environment variables dan secret terdokumentasi di `README.md`

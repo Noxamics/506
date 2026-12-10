@@ -1,0 +1,5 @@
+# Salin ke .dev.vars untuk `wrangler dev`. File .dev.vars tidak di-commit.
+AUTH_SECRET=ganti-dengan-secret-acak-minimal-32-karakter
+AUTH_COOKIE_SECURE=false
+AUTH_COOKIE_SAMESITE=Lax
+AUTH_STRICT=false

@@ -99,8 +99,8 @@ export function PhotoUploadModal({ albumId, onClose, onUploaded }) {
             Simpan satu <em>momen lagi.</em>
           </h2>
           <p>
-            JPG, PNG, atau WEBP · Maksimal 10 MB per foto · Hingga {MAX_FILES} foto sekali
-            unggah
+            JPG, PNG, atau WEBP · Maksimal 10 MB per foto · Hingga {MAX_FILES} foto
+            (total 60 MB) sekali unggah
           </p>
         </div>
 

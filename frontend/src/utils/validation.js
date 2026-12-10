@@ -1,10 +1,12 @@
 export const ALLOWED_IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp'];
 export const MAX_FILE_SIZE = 10 * 1024 * 1024;
-export const MAX_FILES = 30;
+export const MAX_FILES = 10;
+export const MAX_TOTAL_SIZE = 60 * 1024 * 1024;
 
 export function validateFiles(fileList, existingFiles = []) {
   const files = [];
   const problems = [];
+  let totalSize = 0;
 
   Array.from(fileList).forEach((file) => {
     if (!ALLOWED_IMAGE_TYPES.includes(file.type)) {
@@ -31,6 +33,12 @@ export function validateFiles(fileList, existingFiles = []) {
       return;
     }
 
+    if (totalSize + file.size > MAX_TOTAL_SIZE) {
+      problems.push('Total foto maksimal 60 MB sekali unggah');
+      return;
+    }
+
+    totalSize += file.size;
     files.push(file);
   });
 

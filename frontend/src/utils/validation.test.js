@@ -3,6 +3,7 @@ import {
   ALLOWED_IMAGE_TYPES,
   MAX_FILE_SIZE,
   MAX_FILES,
+  MAX_TOTAL_SIZE,
   validateFiles,
 } from './validation.js';
 
@@ -38,6 +39,19 @@ describe('validasi file upload', () => {
 
     expect(result.files).toHaveLength(0);
     expect(result.problems).toEqual(['besar.jpg lebih dari 10 MB']);
+  });
+
+  it('menolak total upload lebih dari 60 MB', () => {
+    const perFile = MAX_FILE_SIZE;
+    const count = Math.ceil(MAX_TOTAL_SIZE / perFile) + 1;
+    const files = Array.from({ length: count }, (_, index) =>
+      file(`foto-${index}.jpg`, 'image/jpeg', perFile),
+    );
+
+    const result = validateFiles(files);
+
+    expect(result.files.length).toBeLessThan(count);
+    expect(result.problems).toContain('Total foto maksimal 60 MB sekali unggah');
   });
 
   it('mengabaikan file duplikat', () => {

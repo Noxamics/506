@@ -1,205 +1,185 @@
 # 506 — Arsip Kecil Kita
 
 Aplikasi arsip kenangan privat yang dimigrasikan dari Laravel + Blade menjadi
-**React (Vite) + Express.js + Prisma + PostgreSQL**, dengan opsi penyimpanan
-**Supabase Storage** untuk produksi.
+**React (Vite) + Cloudflare Worker + Cloudflare KV**.
 
 - Frontend: React 19, Vite, React Router, Axios
-- Backend: Express 4, Prisma ORM, Zod, JWT httpOnly cookie
-- Database: PostgreSQL / Supabase PostgreSQL
-- Storage: Supabase Storage (private bucket) atau disk lokal saat development
-- Deployment: **Cloudflare Pages** (frontend) + **Render** (backend) + **Supabase** (PostgreSQL & Storage)
+- Backend produksi: **Cloudflare Worker** (`cloudflare/src/worker.js`)
+- Database & metadata: **Cloudflare KV** (satu dokumen JSON)
+- Penyimpanan foto: **Cloudflare KV** (foto privat, diakses lewat API ber-auth)
+- Deployment: **satu Worker Cloudflare** yang menyajikan build React dan API
+- Backend Express + Prisma + PostgreSQL tetap disimpan di `backend/` untuk
+  development lokal/referensi, tetapi **tidak dipakai di produksi**
 
 Source Laravel asli tetap disimpan di `laravel-original/` dan tidak diubah.
 
 ---
 
-## 1. Struktur Proyek
+## 1. Arsitektur
+
+```
+Browser
+  │  HTTPS, cookie httpOnly 506_token
+  ▼
+Cloudflare Worker (506-archive)
+  ├─ menyajikan frontend/dist (React SPA)
+  ├─ /api/*  → API arsip
+  ├─ state  → KV binding SITE (users, albums, photos)
+  └─ foto   → KV (uploads/...) atau gambar seed yang dibundel
+```
+
+Karena frontend dan API berada di origin yang sama:
+
+- `VITE_API_URL` boleh kosong (`/api`).
+- Tidak ada CORS atau cookie lintas domain.
+- Cookie cukup `SameSite=Lax`.
+
+---
+
+## 2. Struktur Proyek
 
 ```
 506/
-├── frontend/
+├── frontend/                 React + Vite (build ke frontend/dist)
 │   ├── src/
-│   │   ├── assets/          archive.css (desain asli) + tambahan kecil
-│   │   ├── components/      Topbar, upload modal, photo viewer, feedback
-│   │   ├── contexts/        Auth, Toast, Confirm
-│   │   ├── hooks/           useDocumentTitle, usePhotoSelection
-│   │   ├── layouts/         SiteLayout
-│   │   ├── pages/           Login, Home, Albums, Album form/detail, Timeline
-│   │   ├── services/        API + auth/album/photo/memory service
-│   │   ├── utils/           tanggal, validasi upload
-│   │   ├── App.jsx
-│   │   └── main.jsx
-│   ├── .env.example
-│   ├── public/_redirects   SPA fallback Cloudflare Pages
 │   └── vite.config.js
 │
-├── backend/
-│   ├── api/index.js         entrypoint alternatif Vercel Functions
-│   ├── prisma/
-│   │   ├── schema.prisma
-│   │   ├── migrations/
-│   │   └── seed.js
-│   ├── scripts/
-│   │   └── migrate-from-laravel.js
+├── cloudflare/
 │   ├── src/
-│   │   ├── config/          env + Prisma singleton
-│   │   ├── controllers/     auth, home, album, photo
-│   │   ├── middleware/      auth, upload, validasi, rate limit, error
-│   │   ├── routes/
-│   │   ├── services/        business logic, storage, ZIP
-│   │   ├── utils/
-│   │   ├── validators/      Zod schemas
-│   │   ├── app.js
-│   │   └── server.js
-│   ├── tests/               Vitest + Supertest
-│   ├── .env.example
-│   ├── .env.test.example
-│   └── vercel.json         (opsional, alternatif Vercel Functions)
+│   │   ├── worker.js         entrypoint Worker + routing API
+│   │   ├── auth.js           PBKDF2/bcrypt, cookie, session HMAC
+│   │   ├── state.js          baca/tulis state ke KV
+│   │   ├── images.js         upload, magic bytes, gambar, ZIP
+│   │   ├── serializers.js    bentuk JSON yang sama dengan backend lama
+│   │   ├── validators.js     validasi request
+│   │   └── http.js           helper response/error
+│   ├── seed/
+│   │   ├── state.json        data awal (user, album, foto)
+│   │   └── images.js         gambar seed dalam base64
+│   ├── scripts/
+│   │   ├── export-seed.mjs   export PostgreSQL → seed KV
+│   │   └── create-kv.mjs     buat KV namespace + update wrangler.jsonc
+│   └── tests/
+│       ├── core.test.js      unit test auth/serializer/validasi
+│       └── e2e.mjs           uji end-to-end Worker lokal
 │
-├── laravel-original/        arsip source Laravel (referensi)
-├── render.yaml             blueprint backend Render
-├── MIGRATION_PLAN.md        audit, pemetaan, risiko, checklist
-├── README.md
-└── .gitignore
+├── backend/                  Express + Prisma (lokal/referensi, tidak deploy)
+├── laravel-original/         arsip source Laravel (referensi)
+├── wrangler.jsonc            konfigurasi Worker, assets, KV
+├── .dev.vars.example         contoh secret untuk `wrangler dev`
+├── MIGRATION_PLAN.md
+└── README.md
 ```
 
 ---
 
-## 2. Prasyarat
+## 3. Prasyarat
 
 - Node.js **20+** (disarankan 22/24)
 - npm 10+
-- PostgreSQL 14+ lokal, atau Supabase PostgreSQL
-- pgAdmin 4 (opsional, untuk mengelola database)
-- Akun Supabase (untuk storage & database produksi)
-- Akun Cloudflare (frontend Pages)
-- Akun Render (backend Node)
-- Repo Git di GitHub/GitLab (Cloudflare Pages & Render deploy dari repo)
+- Akun Cloudflare (Workers Free sudah cukup untuk KV + Worker)
+- Git (opsional; deploy bisa langsung dari mesin lokal)
+- PostgreSQL lokal hanya jika ingin menjalankan backend Express lama atau
+  mengekspor ulang seed dari database lama
 
 ---
 
-## 3. Menjalankan Secara Lokal
+## 4. Menjalankan Lokal
 
-### 3.1 Database
-
-Buat database baru (jangan menimpa database Laravel lama):
-
-```sql
-CREATE DATABASE "506_new";
-```
-
-Lewat pgAdmin: klik kanan **Databases → Create → Database**, isi nama `506_new`.
-
-### 3.2 Backend
+### 4.1 Mode Worker (produksi mirror)
 
 ```bash
+npm install
+npm run build
+cp .dev.vars.example .dev.vars   # Windows: Copy-Item .dev.vars.example .dev.vars
+```
+
+Edit `.dev.vars`, minimal:
+
+```env
+AUTH_SECRET=secret-acak-minimal-32-karakter
+AUTH_COOKIE_SECURE=false
+AUTH_COOKIE_SAMESITE=Lax
+AUTH_STRICT=false
+```
+
+Jalankan:
+
+```bash
+npm run dev:worker
+# http://127.0.0.1:8788
+# health: http://127.0.0.1:8788/api/health
+```
+
+`wrangler dev` memakai KV lokal (Miniflare). Data awal diambil dari
+`cloudflare/seed/state.json` pada request pertama, lalu disimpan di KV lokal.
+
+### 4.2 Mode React + Express lama (opsional)
+
+Masih berguna untuk membandingkan perilaku atau mengembangkan backend lama.
+
+```bash
+# terminal 1
 cd backend
 npm install
-cp .env.example .env        # Windows: Copy-Item .env.example .env
-```
-
-Edit `backend/.env`:
-
-```env
-DATABASE_URL=postgresql://postgres:PASSWORD@127.0.0.1:5432/506_new
-DIRECT_URL=postgresql://postgres:PASSWORD@127.0.0.1:5432/506_new
-JWT_SECRET=buat-secret-acak-minimal-32-karakter
-CORS_ORIGIN=http://localhost:5173
-STORAGE_DRIVER=local
-LOCAL_STORAGE_PATH=./uploads
-```
-
-Lalu:
-
-```bash
+cp .env.example .env
 npx prisma generate
 npx prisma migrate deploy
-```
-
-Untuk instalasi baru tanpa data lama, buat admin dari environment (bukan data dummy):
-
-```bash
-# set ADMIN_NAME, ADMIN_EMAIL, ADMIN_PASSWORD di .env
-npm run seed
-```
-
-Atau migrasikan data Laravel lama (lihat bagian 7).
-
-Jalankan backend:
-
-```bash
 npm run dev
-# http://localhost:4000
-# health check: http://localhost:4000/api/health
-```
 
-### 3.3 Frontend
-
-```bash
+# terminal 2
 cd frontend
 npm install
-cp .env.example .env        # Windows: Copy-Item .env.example .env
 npm run dev
-# http://localhost:5173
 ```
 
-Default frontend memakai proxy Vite `/api → http://localhost:4000`, jadi
-`VITE_API_URL` boleh kosong saat development. Untuk menembak backend lain:
+Backend lama berjalan di `http://localhost:4000`, frontend di
+`http://localhost:5173`, dan Vite mem-proxy `/api` ke backend.
 
-```env
-VITE_API_URL=http://localhost:4000/api
-```
+### 4.3 Login
 
-### 3.4 Login
-
-Gunakan akun yang di-seed atau akun hasil migrasi Laravel. Password lama tetap
-berlaku karena hash bcrypt Laravel disalin apa adanya.
+Gunakan akun yang sudah ada di seed. Password lama tetap berlaku. Jangan
+menaruh password di README, source, atau commit.
 
 ---
 
-## 4. Environment Variables
+## 5. Environment
 
-### Backend (`backend/.env`)
+### 5.1 Worker (`wrangler.jsonc` + secret)
 
 | Variable | Wajib | Default | Keterangan |
 |---|---|---|---|
-| `NODE_ENV` | ya | `development` | `production` mengaktifkan cookie secure & pesan error aman |
-| `PORT` | tidak | `4000` | Port lokal |
-| `DATABASE_URL` | ya | — | URL PostgreSQL; gunakan pooler Supabase di produksi |
-| `DIRECT_URL` | ya | — | Koneksi langsung untuk Prisma migration |
-| `JWT_SECRET` | ya | — | Minimal 32 karakter di produksi |
-| `JWT_EXPIRES_IN` | tidak | `12h` | Umur token tanpa remember |
-| `JWT_REMEMBER_EXPIRES_IN` | tidak | `30d` | Umur token dengan remember |
+| `AUTH_SECRET` | ya | — | Secret HMAC session, minimal 32 karakter |
 | `AUTH_COOKIE_NAME` | tidak | `506_token` | Nama cookie |
-| `AUTH_COOKIE_SAMESITE` | tidak | `lax` | `lax` lokal; `none` untuk beda domain (HTTPS) |
-| `AUTH_COOKIE_SECURE` | tidak | `true` di production | Wajib `true` untuk `SameSite=None` |
-| `CORS_ORIGIN` | ya | `http://localhost:5173` | Pisahkan dengan koma jika lebih dari satu |
-| `STORAGE_DRIVER` | ya | `local` | `local` atau `supabase` |
-| `LOCAL_STORAGE_PATH` | tidak | `./uploads` | Hanya untuk driver local |
-| `SUPABASE_URL` | jika supabase | — | Project URL |
-| `SUPABASE_SERVICE_ROLE_KEY` | jika supabase | — | **Rahasia**, jangan pernah ke frontend |
-| `SUPABASE_BUCKET` | tidak | `photos` | Bucket privat |
-| `MAX_FILE_SIZE_MB` | tidak | `10` | Batas per file |
-| `MAX_FILES_PER_UPLOAD` | tidak | `30` | Batas per request |
-| `RATE_LIMIT_DISABLED` | tidak | `false` | `true` hanya untuk test |
-| `PUBLIC_APP_URL` | tidak | `http://localhost:5173` | Untuk dokumentasi/link |
-| `SOURCE_DATABASE_URL` | migrasi | — | Database Laravel lama |
-| `LARAVEL_STORAGE_PATH` | migrasi | `../laravel-original/storage/app/private` | Root file lama |
+| `AUTH_COOKIE_SAMESITE` | tidak | `Lax` | `Lax` karena frontend/API satu origin |
+| `AUTH_COOKIE_SECURE` | tidak | `true` | `false` hanya untuk `wrangler dev` |
+| `AUTH_STRICT` | tidak | `false` | `true` memakai bcrypt; butuh Workers Paid |
+| `MAX_FILE_SIZE_MB` | tidak | `10` | Batas per foto |
+| `MAX_FILES_PER_UPLOAD` | tidak | `10` | Batas jumlah foto per request |
+| `MAX_TOTAL_MB` | tidak | `60` | Batas total upload per request |
+| KV binding `SITE` | ya | — | Dibuat dengan `npm run cf:create-kv` |
 
-### Frontend (`frontend/.env`)
+Secret produksi:
+
+```bash
+npx wrangler secret put AUTH_SECRET
+```
+
+Jangan menaruh `AUTH_SECRET` di `wrangler.jsonc` atau frontend.
+
+### 5.2 Frontend (`frontend/.env`)
 
 | Variable | Wajib | Keterangan |
 |---|---|---|
-| `VITE_API_URL` | produksi | Contoh `https://506-api.onrender.com/api`. Kosongkan untuk proxy lokal. |
+| `VITE_API_URL` | tidak | Kosongkan untuk origin yang sama (`/api`). Isi hanya jika API dipisah. |
 
 ---
 
-## 5. API
+## 6. API
 
-Base URL lokal: `http://localhost:4000/api`.
+Base URL produksi: `https://<worker-domain>/api`.
 Semua endpoint selain login/health membutuhkan cookie `506_token` (atau header
-`Authorization: Bearer <jwt>` untuk tooling).
+`Authorization: Bearer <token>`).
 
 | Method | Endpoint | Auth | Keterangan |
 |---|---|---|---|
@@ -213,8 +193,8 @@ Semua endpoint selain login/health membutuhkan cookie `506_token` (atau header
 | POST | `/albums` | ya | Body `{ title, description?, memoryDate?, isFeatured? }` |
 | GET | `/albums/:albumId` | ya | Detail album + semua foto |
 | PUT | `/albums/:albumId` | ya | Update album |
-| DELETE | `/albums/:albumId` | ya | Hapus album + foto + file storage |
-| POST | `/albums/:albumId/photos` | ya | Multipart `photos[]` (maks 30 × 10 MB) |
+| DELETE | `/albums/:albumId` | ya | Hapus album + foto + file KV |
+| POST | `/albums/:albumId/photos` | ya | Multipart `photos[]` (maks 10 × 10 MB, total 60 MB) |
 | GET | `/albums/:albumId/photos/:photoId/image` | ya | Stream gambar privat |
 | POST | `/albums/:albumId/photos/download` | ya | Body `{ photoIds: [] }`; file atau ZIP |
 | DELETE | `/albums/:albumId/photos/bulk` | ya | Body `{ photoIds: [] }` |
@@ -224,19 +204,19 @@ Contoh:
 
 ```bash
 # login + simpan cookie
-curl -c cookies.txt -X POST http://localhost:4000/api/auth/login \
+curl -c cookies.txt -X POST https://<worker-domain>/api/auth/login \
   -H "Content-Type: application/json" \
-  -d '{"email":"admin@example.com","password":"PASSWORD_ANDA","remember":true}'
+  -d '{"email":"we@506.us","password":"PASSWORD_ANDA","remember":true}'
 
 # list album
-curl -b cookies.txt http://localhost:4000/api/albums
+curl -b cookies.txt https://<worker-domain>/api/albums
 
 # upload
-curl -b cookies.txt -X POST http://localhost:4000/api/albums/1/photos \
+curl -b cookies.txt -X POST https://<worker-domain>/api/albums/1/photos \
   -F "photos=@foto1.jpg" -F "photos=@foto2.jpg"
 
 # unduh ZIP
-curl -b cookies.txt -X POST http://localhost:4000/api/albums/1/photos/download \
+curl -b cookies.txt -X POST https://<worker-domain>/api/albums/1/photos/download \
   -H "Content-Type: application/json" \
   -d '{"photoIds":[1,3]}' -o album.zip
 ```
@@ -244,286 +224,213 @@ curl -b cookies.txt -X POST http://localhost:4000/api/albums/1/photos/download \
 ### Format error
 
 ```json
-{ "message": "Beri album ini sebuah judul.", "errors": { "title": "..." } }
+{ "message": "Beri album ini sebuah judul." }
 ```
 
 Status: `400` body tidak valid, `401` belum login, `403` bukan pemilik,
-`404` tidak ditemukan, `413` file terlalu besar, `422` validasi, `429` rate limit,
-`500` server.
+`404` tidak ditemukan, `413` file terlalu besar, `422` validasi,
+`429` rate limit, `500` server.
 
 ---
 
-## 6. Autentikasi & Keamanan
+## 7. Autentikasi & Keamanan
 
-- Password di-hash **bcrypt** (bcryptjs), hash Laravel `$2y$` tetap kompatibel.
-- JWT disimpan pada **httpOnly cookie** `506_token`; tidak ada token di localStorage.
-- `remember` memperpanjang cookie menjadi 30 hari; tanpa remember 12 jam.
-- Login dibatasi 10 percobaan / 15 menit; API 600 request / 15 menit.
-- CORS hanya mengizinkan origin yang dikonfigurasi, dengan credentials.
+- Password default diverifikasi dengan **PBKDF2-SHA256 + salt** (1000 iterasi).
+  Ini dipilih agar login tetap berjalan di **Workers Free** yang hanya punya
+  CPU 10 ms; bcrypt cost 12 tidak cukup di paket gratis.
+- `AUTH_STRICT=true` mengaktifkan verifikasi **bcrypt** memakai hash Laravel
+  asli. Ini membutuhkan **Workers Paid** (CPU 30 detik).
+- Session disimpan di **httpOnly cookie** `506_token`, ditandatangani HMAC-SHA256.
+  Tidak ada token di localStorage.
+- `remember` memperpanjang sesi menjadi 30 hari; tanpa remember 12 jam.
+- Login dibatasi 10 percobaan / 10 menit per IP (in-memory per isolate).
 - Semua akses album/foto diperiksa kepemilikannya (`user_id`).
-- Upload divalidasi MIME + **magic bytes** (`file-type`), bukan hanya ekstensi.
-- Error production tidak membocorkan stack trace.
-- Jangan commit `.env`; gunakan environment variables di Render/Cloudflare/Supabase.
+- Upload divalidasi **magic bytes** (JPG/PNG/WEBP), bukan hanya MIME/ekstensi.
+- Bucket tidak publik: foto hanya keluar lewat endpoint API ber-auth.
+- Error produksi tidak membocorkan stack trace.
 
-### Matriks cookie
+### Catatan keamanan
 
-| Skenario | `AUTH_COOKIE_SAMESITE` | `AUTH_COOKIE_SECURE` |
+PBKDF2 1000 iterasi lebih lemah daripada bcrypt. Untuk arsip privat yang serius,
+gunakan `AUTH_STRICT=true` + Workers Paid agar verifikasi memakai bcrypt.
+KV tetap privat dan tidak dapat dibaca tanpa akses akun Cloudflare.
+
+---
+
+## 8. Data & Storage
+
+### 8.1 Bentuk state
+
+KV key `state` berisi satu dokumen:
+
+```json
+{
+  "version": 1,
+  "users": [],
+  "albums": [],
+  "photos": [],
+  "counters": { "album": 4, "photo": 5 }
+}
+```
+
+Foto seed disimpan sebagai base64 di `cloudflare/seed/images.js` dan disajikan
+langsung oleh Worker (tidak masuk KV). Foto baru disimpan di KV dengan key
+`uploads/{albumId}/{uuid}.{ext}`.
+
+### 8.2 Mengekspor ulang seed dari PostgreSQL
+
+Jika data lama berubah atau ingin memindahkan database lain:
+
+```bash
+SEED_DATABASE_URL=postgresql://postgres:PASSWORD@127.0.0.1:5432/506_new \
+  npm run seed:cloudflare
+```
+
+Script akan menulis:
+
+- `cloudflare/seed/state.json`
+- `cloudflare/seed/images.js`
+
+Password diambil dari `Auth 506.txt` (di luar repo) atau environment
+`ADMIN_PASSWORD`. Password plaintext tidak ditulis ke seed.
+
+### 8.3 Konsistensi KV
+
+Cloudflare KV bersifat **eventually consistent** antar-lokasi. Worker memakai
+cache in-memory 2 detik untuk request berurutan, tetapi setelah update dari
+perangkat lain, perubahan bisa terlihat beberapa detik kemudian. Untuk
+single-user ini biasanya tidak terasa. Jika butuh konsistensi kuat, ganti
+metadata ke **D1** atau **Durable Object**.
+
+### 8.4 Backup
+
+KV tidak punya backup otomatis di paket gratis. Ekspor berkala:
+
+```bash
+npx wrangler kv key get state --binding SITE --remote > backup-state.json
+```
+
+Simpan file backup di tempat aman. Foto ada di KV dengan key `uploads/...`;
+daftar key bisa dilihat lewat dashboard Cloudflare.
+
+---
+
+## 9. Deploy ke Cloudflare
+
+Semua langkah dijalankan dari root repo.
+
+### 9.1 Login dan buat KV
+
+```bash
+npx wrangler login
+npm run cf:create-kv
+```
+
+Perintah kedua membuat namespace `SITE` dan menulis ID-nya ke
+`wrangler.jsonc`. Alternatif manual:
+
+```bash
+npx wrangler kv namespace create SITE
+# salin id ke "kv_namespaces" di wrangler.jsonc
+```
+
+### 9.2 Set secret
+
+```bash
+npx wrangler secret put AUTH_SECRET
+# masukkan string acak minimal 32 karakter
+```
+
+### 9.3 Build dan deploy
+
+```bash
+npm run build
+npm run deploy
+```
+
+Atau sekaligus:
+
+```bash
+npm run deploy
+```
+
+Wrangler akan mengunggah Worker + `frontend/dist` sebagai assets. URL akan
+terlihat seperti:
+
+```
+https://506-archive.<subdomain>.workers.dev
+```
+
+### 9.4 Verifikasi
+
+- `https://<worker-domain>/api/health` → `{"status":"ok",...}`
+- Buka `/`, login dengan akun lama.
+- Refresh di `/albums/3` tidak 404 (SPA fallback dari assets binding).
+- Upload foto, lihat gambar, unduh ZIP, hapus foto/album.
+- Cek KV di dashboard Cloudflare: key `state` dan `uploads/...`.
+
+### 9.5 Custom domain
+
+Di dashboard Worker → **Settings → Domains & Routes** → tambahkan
+`app.domain.com`. Karena frontend dan API satu Worker, cookie tetap
+`SameSite=Lax` dan tidak ada CORS.
+
+### 9.6 Setelah mengubah seed/data lama
+
+```bash
+SEED_DATABASE_URL=postgresql://... npm run seed:cloudflare
+npm run build
+npm run deploy
+```
+
+Seed hanya dipakai saat KV belum punya key `state`. Jika KV sudah berisi data,
+seed baru tidak menimpa data yang sedang berjalan.
+
+### 9.7 Paket gratis vs berbayar
+
+| Fitur | Free | Paid |
 |---|---|---|
-| Localhost | `lax` | `false` |
-| Frontend & backend satu domain (rewrite/proxy) | `lax` | `true` |
-| Frontend `*.pages.dev`, backend `*.onrender.com` | `none` | `true` |
-| Frontend `app.domain.com`, backend `api.domain.com` | `lax` | `true` |
+| Worker + static assets | ya | ya |
+| KV 1 GB / 100k read/hari | ya | kuota lebih besar |
+| Login PBKDF2 | ya | ya |
+| Login bcrypt (`AUTH_STRICT=true`) | tidak (CPU 10 ms) | ya (CPU 30 s) |
+| Upload 10 × 10 MB | ya, total maks 60 MB | ya |
+| ZIP beberapa foto | ya untuk jumlah kecil | lebih lega |
 
-Jika cookie tidak tersimpan di produksi, cek HTTPS, `SameSite=None`, CORS
-`credentials`, dan pastikan frontend mengirim `withCredentials: true`.
+Jika login dengan `AUTH_STRICT=true` gagal/timeout di Free, kembalikan ke
+`false` atau upgrade ke Workers Paid.
 
 ---
 
-## 7. Migrasi Data Laravel
+## 10. Testing
 
-Script membaca database Laravel (PostgreSQL atau SQLite) dan menyalin:
-
-- users (termasuk hash password, ID asli)
-- albums (ID asli, tanggal, featured)
-- photos (ID asli, path, caption, tanggal, sort order)
-- file foto dari `LARAVEL_STORAGE_PATH` ke storage tujuan
-- sequence PostgreSQL di-reset agar insert baru tidak bentrok
-
-Set di `backend/.env`:
-
-```env
-SOURCE_DATABASE_URL=postgresql://postgres:PASSWORD@127.0.0.1:5432/506
-LARAVEL_STORAGE_PATH=../laravel-original/storage/app/private
-```
-
-Jalankan dari folder `backend`:
+### Unit test Worker
 
 ```bash
-# lihat jumlah data tanpa menulis
-node scripts/migrate-from-laravel.js --dry-run
-
-# migrasi database + file
-npm run migrate:laravel
-
-# hanya database, tanpa file
-node scripts/migrate-from-laravel.js --skip-files
+npm run test:worker
 ```
 
-Script **idempotent** (upsert berdasarkan ID) dan tidak menghapus database sumber.
-Untuk SQLite, isi `SOURCE_DATABASE_URL` dengan path file, mis.
-`../laravel-original/database/database.sqlite` (butuh Node 22+ untuk `node:sqlite`).
+Menguji PBKDF2, serializer, validasi, magic bytes, slug, dan content-disposition.
 
-Setelah migrasi, login memakai email & password Laravel lama.
-Jika ada foto yang filenya tidak ditemukan, script memberi warning per file;
-row tetap disalin agar data tidak hilang, tetapi gambar akan 404 sampai file
-dipulihkan.
-
----
-
-## 8. Storage: Supabase
-
-### 8.1 Membuat bucket
-
-1. Buka Supabase Dashboard → **Storage**.
-2. **New bucket** → nama `photos`.
-3. **Public bucket: OFF** (wajib, karena foto privat).
-4. Tidak perlu policy publik; backend memakai **service role key**.
-5. Isi environment backend:
-
-```env
-STORAGE_DRIVER=supabase
-SUPABASE_URL=https://xxxx.supabase.co
-SUPABASE_SERVICE_ROLE_KEY=service-role-key
-SUPABASE_BUCKET=photos
-```
-
-Alur: file diunggah backend → bucket privat → path disimpan di `photos.path` →
-gambar diakses kembali lewat endpoint API yang memeriksa login & ownership.
-Service role key hanya ada di backend; jangan pernah memakai `VITE_` prefix.
-
-### 8.2 Development tanpa Supabase
-
-```env
-STORAGE_DRIVER=local
-LOCAL_STORAGE_PATH=./uploads
-```
-
-File tersimpan di `backend/uploads/archive/{albumId}/...` dan di-serve oleh API.
-Folder `uploads/` sudah di-ignore git.
-
----
-
-## 9. Database: Supabase + pgAdmin
-
-1. Buat project Supabase.
-2. **Project Settings → Database**:
-   - Connection pooling (port `6543`) → `DATABASE_URL`
-   - Direct connection (port `5432`) → `DIRECT_URL`
-3. Contoh:
-
-```env
-DATABASE_URL=postgresql://postgres.xxxx:PASSWORD@aws-0-region.pooler.supabase.com:6543/postgres?pgbouncer=true&connection_limit=1
-DIRECT_URL=postgresql://postgres.xxxx:PASSWORD@aws-0-region.pooler.supabase.com:5432/postgres
-```
-
-4. Jalankan migration dari mesin lokal:
+### E2E Worker lokal
 
 ```bash
-cd backend
-npx prisma migrate deploy
+npm run build
+npm run dev:worker        # terminal 1
+node cloudflare/tests/e2e.mjs   # terminal 2
 ```
 
-5. **pgAdmin 4**:
-   - Register → Server
-   - Host: `aws-0-region.pooler.supabase.com` (direct) atau host direct
-   - Port: `5432` (direct) / `6543` (pooler, untuk query biasa)
-   - Database: `postgres`
-   - Username: `postgres.xxxx`
-   - Password: password database
-   - SSL: **Require**
+E2E menguji health, login benar/salah, cookie, album, home, timeline, gambar
+seed, upload, gambar upload, unduh satu, ZIP, hapus foto/album, SPA deep link,
+endpoint 404, logout, dan sesi setelah logout.
 
-Gunakan koneksi **direct** untuk migration dan pgAdmin; gunakan **pooler** untuk
-runtime serverless agar tidak kehabisan koneksi.
-
----
-
-## 10. Deployment
-
-### 10.1 Frontend → Cloudflare Pages
-
-1. Cloudflare Dashboard → **Workers & Pages → Create → Pages → Connect to Git**.
-2. Pilih repo, **Root Directory** `frontend` (kalau monorepo).
-3. Framework preset: **Vite**.
-4. Build Command: `npm run build`; Output directory: `dist`.
-5. Environment:
-   - `VITE_API_URL=https://<backend>.onrender.com/api` (atau `https://api.domain.com/api`)
-   - `NODE_VERSION=22`
-6. Deploy. `frontend/public/_redirects` menangani SPA fallback React Router
-   (`/*  /index.html  200`), jadi refresh di `/albums/3` tidak 404.
-
-### 10.2 Backend → Render
-
-Cara cepat: **New → Blueprint** dan pilih `render.yaml` di root repo. Blueprint
-membuat web service `506-api` dengan root `backend`, build
-`npm install && npx prisma generate`, start `npm start`, health check
-`/api/health`.
-
-Atau manual:
-
-- **New → Web Service**, Root Directory `backend`.
-- Build: `npm install && npx prisma generate`.
-- Start: `npm start`.
-- Health check: `/api/health`.
-- Runtime Node, `NODE_VERSION=22`.
-
-Environment produksi:
-
-| Variable | Nilai |
-|---|---|
-| `NODE_ENV` | `production` |
-| `DATABASE_URL` | pooler Supabase 6543 `?pgbouncer=true&connection_limit=1` |
-| `DIRECT_URL` | direct/session pooler Supabase 5432 |
-| `JWT_SECRET` | acak ≥ 32 karakter |
-| `CORS_ORIGIN` | `https://<project>.pages.dev` atau `https://app.domain.com` |
-| `AUTH_COOKIE_SAMESITE` | `none` untuk pages.dev/onrender.com; `lax` untuk domain custom satu site |
-| `AUTH_COOKIE_SECURE` | `true` |
-| `STORAGE_DRIVER` | `supabase` |
-| `SUPABASE_URL` | `https://<ref>.supabase.co` |
-| `SUPABASE_SERVICE_ROLE_KEY` | service role key (rahasia) |
-| `SUPABASE_BUCKET` | `photos` |
-| `PUBLIC_APP_URL` | URL frontend |
-
-Jalankan `npx prisma migrate deploy` dari lokal ke Supabase (bukan dari build
-Render), lalu migrasi data seperti bagian 7.
-
-Catatan Render Free:
-
-- Service tidur setelah ±15 menit idle; request pertama bisa 30–60 detik.
-- RAM 512 MB. Backend memakai `multer.memoryStorage`, jadi 30 × 10 MB berisiko
-  OOM. Untuk paket gratis set `MAX_FILES_PER_UPLOAD=10` (sudah ada di
-  `render.yaml`) atau turunkan `MAX_FILE_SIZE_MB`. Pakai Render berbayar jika
-  harus tetap 30 × 10 MB.
-- Rate limit in-memory hanya per instance; untuk skala besar gunakan Redis/Upstash.
-
-### 10.3 Alternatif backend → Vercel Functions
-
-Masih didukung lewat `backend/api/index.js` dan `backend/vercel.json`:
-
-1. Import repo, **Root Directory** `backend`.
-2. Build Command: `npx prisma generate`.
-3. Environment sama seperti Render, tetapi `CORS_ORIGIN=https://<frontend>.vercel.app`.
-4. Deploy, tes `https://<backend>.vercel.app/api/health`.
-5. Jalankan `npx prisma migrate deploy` dari lokal.
-
-Catatan serverless: jangan menyimpan file permanen di filesystem function;
-wajib `STORAGE_DRIVER=supabase`; ZIP 30 × 10 MB bisa berat.
-
-### 10.4 Alternatif frontend → Vercel
-
-1. Import repo, **Root Directory** `frontend`.
-2. Framework preset Vite; build `npm run build`; output `dist`.
-3. Env `VITE_API_URL=https://<backend>/api`.
-4. Tambahkan rewrite SPA `/(.*) → /index.html` di project Vercel (setara
-   `_redirects` Cloudflare).
-
-### 10.5 Domain custom & cookie
-
-Sangat disarankan memakai satu registrable domain:
-
-- Pages: `app.domain.com`
-- Render: `api.domain.com`
-
-Keduanya same-site, sehingga cookie bisa `SameSite=Lax` dan tidak terkena
-pemblokiran cookie pihak ketiga. Jika memakai `*.pages.dev` + `*.onrender.com`,
-wajib `SameSite=None; Secure` dan sebagian browser (Safari/Chrome) bisa
-memblokir cookie sehingga login tampak berhasil tetapi langsung 401.
-
-### 10.6 Checklist deployment
-
-- [ ] `DATABASE_URL` memakai pooler, `DIRECT_URL` direct/session pooler
-- [ ] `JWT_SECRET` acak ≥ 32 karakter
-- [ ] `CORS_ORIGIN` persis domain frontend (tanpa trailing slash)
-- [ ] Cookie `SameSite=None` + `Secure` untuk beda site, atau `Lax` untuk domain custom
-- [ ] Bucket Supabase privat
-- [ ] `STORAGE_DRIVER=supabase` dan service role key hanya di backend
-- [ ] Migration + migrasi data sudah dijalankan
-- [ ] `frontend/public/_redirects` ikut ter-build di `dist`
-- [ ] Login, upload, gambar, download ZIP, hapus foto/album diuji di produksi
-
----
-
-## 11. Testing
-
-### Backend
+### Backend Express lama
 
 ```bash
-cd backend
-cp .env.test.example .env.test   # Windows: Copy-Item .env.test.example .env.test
-# sesuaikan TEST_DATABASE_URL ke database test (mis. 506_test)
-```
-
-Terapkan migrasi ke database test (bukan database utama), lalu jalankan test:
-
-```bash
-# PowerShell
-$env:DATABASE_URL = "postgresql://postgres:PASSWORD@127.0.0.1:5432/506_test"
-npx prisma migrate deploy
 npm test
 ```
 
-```bash
-# Bash / macOS / Linux
-DATABASE_URL="postgresql://postgres:PASSWORD@127.0.0.1:5432/506_test" npx prisma migrate deploy
-npm test
-```
-
-Test mencakup:
-
-- login benar/salah, cookie httpOnly, remember, logout, hash `$2y$`
-- CRUD album, validasi, kepemilikan album
-- upload foto, magic-byte validation, serve gambar, download satu/ZIP
-- hapus foto/bulk dan pembersihan file storage
-- home, statistik, timeline
+Test lama tetap tersedia selama `backend/.env.test` dan database test ada.
 
 ### Frontend
 
@@ -533,44 +440,37 @@ npm test
 npm run build
 ```
 
-### Manual
-
-Gunakan checklist lengkap di [`MIGRATION_PLAN.md`](./MIGRATION_PLAN.md) bagian 11
-(auth, album, foto, timeline, UI responsif, storage, deployment).
-
 ---
 
-## 12. Troubleshooting
+## 11. Troubleshooting
 
 | Gejala | Penyebab / solusi |
 |---|---|
-| `P1001: Can't reach database` | Cek host/port/password, SSL Supabase, IP allowlist |
-| `too many connections` | Pakai pooler `?pgbouncer=true&connection_limit=1` |
-| `Prisma Client did not initialize` | Jalankan `npx prisma generate` saat build |
-| Login sukses tapi langsung 401 | Cookie diblokir; cek `SameSite`, `Secure`, CORS credentials |
-| CORS error | `CORS_ORIGIN` harus persis origin frontend |
-| Upload 413 | Naikkan batas reverse proxy/Express atau turunkan `MAX_FILE_SIZE_MB` |
-| Gambar 404 | File tidak ada di storage; cek `path` dan bucket/key |
-| ZIP gagal/timeout | Terlalu besar atau RAM terbatas; kurangi jumlah/ukuran foto |
-| `$2y$` tidak dikenali | Gunakan bcryptjs (sudah dipakai); jangan ganti ke library lain |
-| Tanggal bergeser | Frontend memformat date-only dengan UTC; jangan pakai `toLocaleDateString` lokal |
+| `KV namespace not found` | Jalankan `npm run cf:create-kv` atau isi ID KV di `wrangler.jsonc` |
+| `AUTH_SECRET belum diatur` | `npx wrangler secret put AUTH_SECRET` |
+| Login 500 | Cek secret, KV binding, dan log `wrangler tail` |
+| Login benar tapi langsung 401 | Cookie `Secure` di HTTP lokal; set `AUTH_COOKIE_SECURE=false` di `.dev.vars` |
+| Perubahan tidak langsung terlihat | KV eventual consistency; tunggu beberapa detik atau baca ulang |
+| Upload 413 | Total > 60 MB atau file > 10 MB; kecilkan file |
+| Upload 422 | Format bukan JPG/PNG/WEBP atau magic bytes tidak cocok |
+| ZIP gagal | Terlalu banyak/terlalu besar; kurangi jumlah foto |
+| `bcrypt` timeout | Free plan; set `AUTH_STRICT=false` atau upgrade |
+| Deep link 404 | Pastikan `assets.not_found_handling` tetap `single-page-application` |
+| Data hilang setelah deploy | KV ter-reset/namespace salah; pulihkan dari backup `state` |
+| Gambar seed 404 | `cloudflare/seed/images.js` tidak ikut ter-build; jalankan `npm run seed:cloudflare` |
 
 ---
 
-## 13. Batasan yang Diketahui
+## 12. Batasan yang Diketahui
 
-- Registrasi publik, role/permission, dan reset password tidak ada di proyek
-  Laravel asli, jadi tidak ditambahkan.
-- `sessions`, `cache`, `jobs`, dan `failed_jobs` Laravel tidak dimigrasikan karena
-  merupakan infrastruktur framework; digantikan JWT dan deployment terpisah.
-- `password_reset_tokens` dibuat untuk kompatibilitas skema, belum ada endpoint.
-- Rate limit in-memory tidak shared antar instance.
-- File lama yang hilang tidak dapat dipulihkan oleh script; hanya dilaporkan.
-- Orientasi EXIF tidak diubah otomatis (parity dengan versi Laravel).
-
----
-
-## 14. Lisensi & Arsip
-
-Kode migrasi ini dibuat untuk kebutuhan privat pemilik proyek 506.
-Source Laravel asli tersedia di `laravel-original/` untuk audit dan rollback.
+- KV pada paket gratis dibatasi 1 GB dan 1000 write/hari.
+- State disimpan sebagai satu dokumen; cocok untuk arsip pribadi kecil, bukan
+  multi-user besar.
+- KV eventual consistency; tidak ada transaksi lintas key.
+- Rate limit in-memory hanya per isolate.
+- ZIP dibuat di memori; tidak streaming.
+- Password default PBKDF2 1000 iterasi; bcrypt hanya dengan Workers Paid.
+- Backend Express/Prisma/Supabase tetap ada untuk referensi, tetapi bukan
+  jalur produksi.
+- Registrasi publik, role/permission, dan reset password tidak ada di aplikasi
+  asli, jadi tidak ditambahkan.

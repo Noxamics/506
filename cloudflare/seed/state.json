@@ -1,0 +1,78 @@
+{
+  "version": 1,
+  "users": [
+    {
+      "id": 1,
+      "name": "506.us",
+      "email": "we@506.us",
+      "emailVerifiedAt": null,
+      "password": {
+        "scheme": "pbkdf2-sha256",
+        "iterations": 1000,
+        "salt": "TLlOWtY4kMF+sOTfRGWYyg==",
+        "hash": "HnL8FXCeO1e/Dk5I4aO5Gp13RMLnSfbZ6RSj86DtXVs="
+      },
+      "passwordBcrypt": "$2y$12$Ad/2xdBp1eO8TUwCN4nLcuoTKWtjFrYPFvJg.4y9jS.gZZghKySpS",
+      "createdAt": "2026-12-07T11:08:16.000Z",
+      "updatedAt": "2026-12-07T11:08:16.000Z"
+    }
+  ],
+  "albums": [
+    {
+      "id": 1,
+      "userId": 1,
+      "title": "First",
+      "description": null,
+      "memoryDate": null,
+      "isFeatured": false,
+      "createdAt": "2026-12-07T11:26:44.000Z",
+      "updatedAt": "2026-12-07T11:26:44.000Z"
+    },
+    {
+      "id": 3,
+      "userId": 1,
+      "title": "Coba",
+      "description": null,
+      "memoryDate": null,
+      "isFeatured": false,
+      "createdAt": "2026-12-07T11:32:21.000Z",
+      "updatedAt": "2026-12-07T11:32:21.000Z"
+    }
+  ],
+  "photos": [
+    {
+      "id": 1,
+      "albumId": 1,
+      "path": "archive/1/rAuawT8yQXV1pvLHlsCtj2ijINBOvf4uvwzzCmHU.jpg",
+      "caption": null,
+      "takenAt": null,
+      "sortOrder": 0,
+      "createdAt": "2026-12-07T11:27:56.000Z",
+      "updatedAt": "2026-12-07T11:27:56.000Z"
+    },
+    {
+      "id": 3,
+      "albumId": 3,
+      "path": "archive/3/OkagyxTiuyXXchc7Bre1KCVov11YsZpAPV7cTGwn.jpg",
+      "caption": null,
+      "takenAt": null,
+      "sortOrder": 1,
+      "createdAt": "2026-12-07T11:45:31.000Z",
+      "updatedAt": "2026-12-07T11:45:31.000Z"
+    },
+    {
+      "id": 4,
+      "albumId": 3,
+      "path": "archive/3/u1rabYX6hjo3bVdNtjUkDAvClya8PflG5OVzDeyu.jpg",
+      "caption": null,
+      "takenAt": null,
+      "sortOrder": 2,
+      "createdAt": "2026-12-08T00:20:01.000Z",
+      "updatedAt": "2026-12-08T00:20:01.000Z"
+    }
+  ],
+  "counters": {
+    "album": 4,
+    "photo": 5
+  }
+}
