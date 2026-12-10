@@ -111,11 +111,11 @@ Laravel 13 (PHP 8.3+)
 ```
 project/
 ├── frontend/                 React 19 + Vite + React Router + Axios
-│   └── Vercel (static build)
+│   └── Cloudflare Pages (static build)
 ├── backend/                  Express 4 + Prisma + Zod
 │   ├── src/
 │   ├── prisma/
-│   └── api/index.js          entrypoint Vercel Functions
+│   └── api/index.js          entrypoint alternatif Vercel Functions
 ├── laravel-original/         arsip source Laravel (tidak diubah)
 ├── MIGRATION_PLAN.md
 ├── README.md
@@ -126,7 +126,7 @@ project/
 Browser (React)
   │  HTTPS + JWT httpOnly cookie (atau Bearer untuk tooling)
   ▼
-Express API (Vercel Functions / Render)
+Express API (Render Node / Vercel Functions)
   ├─ Helmet, CORS, rate limit
   ├─ Zod validation
   ├─ JWT auth middleware + ownership guard
@@ -174,7 +174,7 @@ Express API (Vercel Functions / Render)
 `remember_token` tidak diperlukan karena auth memakai JWT. Kolom ini tidak
 disalin. Tabel `sessions`, `cache`, `cache_locks`, `jobs`, `job_batches`,
 `failed_jobs` tidak dibuat karena merupakan infrastruktur framework yang
-digantikan JWT/Vercel. `password_reset_tokens` tetap dibuat untuk kompatibilitas
+digantikan JWT. `password_reset_tokens` tetap dibuat untuk kompatibilitas
 struktur, meskipun belum ada route reset password.
 
 ### `albums`
@@ -250,7 +250,7 @@ Alur baru:
 9. Untuk development tanpa Supabase, `STORAGE_DRIVER=local` menyimpan file di
    `backend/uploads/` (tetap di luar source control).
 
-Tidak ada penyimpanan permanen di filesystem Vercel karena ephemeral.
+Di production tidak ada penyimpanan permanen di filesystem host karena ephemeral/terbatas; file wajib masuk Supabase Storage.
 
 ---
 
@@ -277,13 +277,13 @@ Tidak ada penyimpanan permanen di filesystem Vercel karena ephemeral.
 
 | Risiko | Dampak | Mitigasi |
 |---|---|---|
-| Vercel Functions tidak cocok untuk proses permanen | Server tidak bisa listen | `app.js` diekspor, `api/index.js` sebagai handler; `server.js` hanya lokal |
+| Serverless tidak cocok untuk proses permanen | Server tidak bisa listen | `app.js` diekspor, `api/index.js` sebagai handler; Render memakai `server.js` untuk proses Node permanen |
 | Prisma + Supabase pooler | Error "too many connections" | `DATABASE_URL` memakai pooler `?pgbouncer=true&connection_limit=1`, `DIRECT_URL` untuk migration |
-| Cold start | Request pertama lambat | Prisma singleton, region Supabase/Vercel disamakan |
+| Cold start | Request pertama lambat | Prisma singleton, region Supabase/Render disamakan; Render Free tidur setelah idle |
 | Cookie lintas domain | Login tidak tersimpan | `SameSite=None; Secure`, CORS credentials, atau proxy rewrite frontend → backend |
 | Bucket Supabase publik | Foto privat bocor | Bucket private; akses hanya lewat endpoint ber-auth |
-| Storage lokal di Vercel ephemeral | File hilang setelah deploy | Wajib `STORAGE_DRIVER=supabase` di produksi |
-| ZIP banyak foto besar | Memory/timeout function | Batas 30 × 10 MB, streaming archiver, dokumentasikan limit Vercel |
+| Storage lokal di production ephemeral | File hilang setelah deploy/restart | Wajib `STORAGE_DRIVER=supabase` di produksi |
+| ZIP banyak foto besar | Memory/timeout | Batas 30 × 10 MB, streaming archiver, `MAX_FILES_PER_UPLOAD=10` untuk Render Free |
 | BigInt Prisma | `JSON.stringify` error | Serializer global BigInt → Number |
 | Date-only timezone | Tanggal bergeser 1 hari | Simpan `DATE`, format dengan UTC di frontend |
 | Urutan `taken_at` NULL | Timeline beda urutan | Replikasi `DESC NULLS FIRST`, fallback `created_at` |
@@ -292,7 +292,7 @@ Tidak ada penyimpanan permanen di filesystem Vercel karena ephemeral.
 | Tidak ada reset password | Fitur tidak ada sejak awal | Tidak dibuat; tabel disiapkan untuk masa depan |
 | CORS preflight multipart | Upload gagal | `cors` dengan methods/headers eksplisit |
 | EXIF/orientasi foto | Foto tampil miring | Tidak diubah (parity); bisa ditambah auto-rotate di masa depan |
-| Batas gratis Supabase/Vercel | Kuota | Dokumentasi batas dan opsi Render/Neon |
+| Batas gratis Supabase/Render | Kuota, sleep, RAM 512 MB | Dokumentasi batas dan opsi Neon/Fly berbayar |
 
 ---
 
@@ -307,7 +307,7 @@ Tidak ada penyimpanan permanen di filesystem Vercel karena ephemeral.
 | 5 | Integrasi frontend/backend/DB/storage | Selesai — smoke test via proxy Vite |
 | 6 | Migrasi data lama (user, album, foto, file) | Selesai — 1 user, 7 album, 3 foto tersalin |
 | 7 | Testing API, build frontend, smoke test | Selesai — lihat bagian 11 |
-| 8 | Konfigurasi deployment Vercel/Supabase + dokumentasi | Selesai — lihat `README.md` |
+| 8 | Konfigurasi deployment Cloudflare Pages/Render/Supabase + dokumentasi | Selesai — lihat `README.md` |
 
 ---
 
@@ -358,8 +358,9 @@ Tidak ada penyimpanan permanen di filesystem Vercel karena ephemeral.
 
 ### Deployment
 - [x] `npm run build` frontend sukses
-- [ ] Prisma migrate sukses di Supabase — diverifikasi lokal; jalankan `migrate deploy`
-- [ ] Backend Vercel Function merespons `/api/health` — verifikasi setelah deploy
-- [ ] CORS + cookie produksi berfungsi — verifikasi setelah deploy
+- [ ] Prisma migrate sukses di Supabase — diverifikasi lokal; jalankan `migrate deploy` dari mesin lokal
+- [ ] Backend Render merespons `/api/health` — verifikasi setelah deploy
+- [ ] CORS + cookie produksi berfungsi (Pages ↔ Render) — verifikasi setelah deploy
 - [ ] Upload ke Supabase Storage berhasil — verifikasi setelah deploy
+- [ ] `_redirects` Cloudflare Pages terbawa ke `dist` — cek build lokal
 - [x] Environment variables terdokumentasi

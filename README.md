@@ -8,7 +8,7 @@ Aplikasi arsip kenangan privat yang dimigrasikan dari Laravel + Blade menjadi
 - Backend: Express 4, Prisma ORM, Zod, JWT httpOnly cookie
 - Database: PostgreSQL / Supabase PostgreSQL
 - Storage: Supabase Storage (private bucket) atau disk lokal saat development
-- Deployment: Vercel (frontend + backend functions) atau Render (backend alternatif)
+- Deployment: **Cloudflare Pages** (frontend) + **Render** (backend) + **Supabase** (PostgreSQL & Storage)
 
 Source Laravel asli tetap disimpan di `laravel-original/` dan tidak diubah.
 
@@ -31,11 +31,11 @@ Source Laravel asli tetap disimpan di `laravel-original/` dan tidak diubah.
 │   │   ├── App.jsx
 │   │   └── main.jsx
 │   ├── .env.example
-│   ├── vercel.json
+│   ├── public/_redirects   SPA fallback Cloudflare Pages
 │   └── vite.config.js
 │
 ├── backend/
-│   ├── api/index.js         entrypoint Vercel Functions
+│   ├── api/index.js         entrypoint alternatif Vercel Functions
 │   ├── prisma/
 │   │   ├── schema.prisma
 │   │   ├── migrations/
@@ -55,9 +55,10 @@ Source Laravel asli tetap disimpan di `laravel-original/` dan tidak diubah.
 │   ├── tests/               Vitest + Supertest
 │   ├── .env.example
 │   ├── .env.test.example
-│   └── vercel.json
+│   └── vercel.json         (opsional, alternatif Vercel Functions)
 │
 ├── laravel-original/        arsip source Laravel (referensi)
+├── render.yaml             blueprint backend Render
 ├── MIGRATION_PLAN.md        audit, pemetaan, risiko, checklist
 ├── README.md
 └── .gitignore
@@ -72,7 +73,9 @@ Source Laravel asli tetap disimpan di `laravel-original/` dan tidak diubah.
 - PostgreSQL 14+ lokal, atau Supabase PostgreSQL
 - pgAdmin 4 (opsional, untuk mengelola database)
 - Akun Supabase (untuk storage & database produksi)
-- Akun Vercel (deployment)
+- Akun Cloudflare (frontend Pages)
+- Akun Render (backend Node)
+- Repo Git di GitHub/GitLab (Cloudflare Pages & Render deploy dari repo)
 
 ---
 
@@ -188,7 +191,7 @@ berlaku karena hash bcrypt Laravel disalin apa adanya.
 
 | Variable | Wajib | Keterangan |
 |---|---|---|
-| `VITE_API_URL` | produksi | Contoh `https://506-api.vercel.app/api`. Kosongkan untuk proxy lokal. |
+| `VITE_API_URL` | produksi | Contoh `https://506-api.onrender.com/api`. Kosongkan untuk proxy lokal. |
 
 ---
 
@@ -260,7 +263,7 @@ Status: `400` body tidak valid, `401` belum login, `403` bukan pemilik,
 - Semua akses album/foto diperiksa kepemilikannya (`user_id`).
 - Upload divalidasi MIME + **magic bytes** (`file-type`), bukan hanya ekstensi.
 - Error production tidak membocorkan stack trace.
-- Jangan commit `.env`; gunakan environment variables di Vercel/Supabase.
+- Jangan commit `.env`; gunakan environment variables di Render/Cloudflare/Supabase.
 
 ### Matriks cookie
 
@@ -268,7 +271,8 @@ Status: `400` body tidak valid, `401` belum login, `403` bukan pemilik,
 |---|---|---|
 | Localhost | `lax` | `false` |
 | Frontend & backend satu domain (rewrite/proxy) | `lax` | `true` |
-| Frontend `vercel.app`, backend domain lain | `none` | `true` |
+| Frontend `*.pages.dev`, backend `*.onrender.com` | `none` | `true` |
+| Frontend `app.domain.com`, backend `api.domain.com` | `lax` | `true` |
 
 Jika cookie tidak tersimpan di produksi, cek HTTPS, `SameSite=None`, CORS
 `credentials`, dan pastikan frontend mengirim `withCredentials: true`.
@@ -385,56 +389,105 @@ runtime serverless agar tidak kehabisan koneksi.
 
 ## 10. Deployment
 
-### 10.1 Frontend → Vercel
+### 10.1 Frontend → Cloudflare Pages
 
-1. Import repo, **Root Directory** `frontend`.
-2. Framework preset: **Vite**.
-3. Build Command: `npm run build`; Output: `dist`.
-4. Environment: `VITE_API_URL=https://<backend>.vercel.app/api`.
-5. Deploy. `frontend/vercel.json` menangani SPA fallback React Router.
+1. Cloudflare Dashboard → **Workers & Pages → Create → Pages → Connect to Git**.
+2. Pilih repo, **Root Directory** `frontend` (kalau monorepo).
+3. Framework preset: **Vite**.
+4. Build Command: `npm run build`; Output directory: `dist`.
+5. Environment:
+   - `VITE_API_URL=https://<backend>.onrender.com/api` (atau `https://api.domain.com/api`)
+   - `NODE_VERSION=22`
+6. Deploy. `frontend/public/_redirects` menangani SPA fallback React Router
+   (`/*  /index.html  200`), jadi refresh di `/albums/3` tidak 404.
 
-### 10.2 Backend → Vercel Functions
+### 10.2 Backend → Render
 
-1. Import repo, **Root Directory** `backend`.
-2. Build Command: `npx prisma generate`.
-3. Environment variables: semua isi `backend/.env.example` (production),
-   terutama `DATABASE_URL` (pooler), `DIRECT_URL`, `JWT_SECRET`,
-   `CORS_ORIGIN=https://<frontend>.vercel.app`, `STORAGE_DRIVER=supabase`,
-   `AUTH_COOKIE_SAMESITE=none`, `AUTH_COOKIE_SECURE=true`.
-4. `backend/vercel.json` mengarahkan semua request ke `api/index.js` dan
-   memberi memory 1024 MB / durasi 60 detik.
-5. Deploy, tes `https://<backend>.vercel.app/api/health`.
-6. Jalankan `npx prisma migrate deploy` dari lokal ke database Supabase
-   (bukan dari function).
+Cara cepat: **New → Blueprint** dan pilih `render.yaml` di root repo. Blueprint
+membuat web service `506-api` dengan root `backend`, build
+`npm install && npx prisma generate`, start `npm start`, health check
+`/api/health`.
 
-Catatan serverless:
-
-- Jangan menyimpan file permanen di filesystem function; gunakan Supabase Storage.
-- Gunakan connection pooler; `connection_limit=1` per instance.
-- ZIP 30 × 10 MB bisa berat; batasi atau turunkan `MAX_FILES_PER_UPLOAD` bila perlu.
-- Rate limit in-memory hanya per instance; untuk skala besar gunakan Redis/Upstash.
-
-### 10.3 Backend alternatif → Render
-
-Jika ingin proses Node permanen (tanpa batas function):
+Atau manual:
 
 - **New → Web Service**, Root Directory `backend`.
 - Build: `npm install && npx prisma generate`.
 - Start: `npm start`.
 - Health check: `/api/health`.
-- Environment sama dengan Vercel, tetapi cookie bisa `SameSite=Lax` jika
-  frontend dan backend satu domain; jika beda domain tetap `None` + HTTPS.
-- Render Free menidurkan service setelah idle; cold start lebih lambat.
+- Runtime Node, `NODE_VERSION=22`.
 
-### 10.4 Checklist deployment
+Environment produksi:
 
-- [ ] `DATABASE_URL` memakai pooler, `DIRECT_URL` direct
+| Variable | Nilai |
+|---|---|
+| `NODE_ENV` | `production` |
+| `DATABASE_URL` | pooler Supabase 6543 `?pgbouncer=true&connection_limit=1` |
+| `DIRECT_URL` | direct/session pooler Supabase 5432 |
+| `JWT_SECRET` | acak ≥ 32 karakter |
+| `CORS_ORIGIN` | `https://<project>.pages.dev` atau `https://app.domain.com` |
+| `AUTH_COOKIE_SAMESITE` | `none` untuk pages.dev/onrender.com; `lax` untuk domain custom satu site |
+| `AUTH_COOKIE_SECURE` | `true` |
+| `STORAGE_DRIVER` | `supabase` |
+| `SUPABASE_URL` | `https://<ref>.supabase.co` |
+| `SUPABASE_SERVICE_ROLE_KEY` | service role key (rahasia) |
+| `SUPABASE_BUCKET` | `photos` |
+| `PUBLIC_APP_URL` | URL frontend |
+
+Jalankan `npx prisma migrate deploy` dari lokal ke Supabase (bukan dari build
+Render), lalu migrasi data seperti bagian 7.
+
+Catatan Render Free:
+
+- Service tidur setelah ±15 menit idle; request pertama bisa 30–60 detik.
+- RAM 512 MB. Backend memakai `multer.memoryStorage`, jadi 30 × 10 MB berisiko
+  OOM. Untuk paket gratis set `MAX_FILES_PER_UPLOAD=10` (sudah ada di
+  `render.yaml`) atau turunkan `MAX_FILE_SIZE_MB`. Pakai Render berbayar jika
+  harus tetap 30 × 10 MB.
+- Rate limit in-memory hanya per instance; untuk skala besar gunakan Redis/Upstash.
+
+### 10.3 Alternatif backend → Vercel Functions
+
+Masih didukung lewat `backend/api/index.js` dan `backend/vercel.json`:
+
+1. Import repo, **Root Directory** `backend`.
+2. Build Command: `npx prisma generate`.
+3. Environment sama seperti Render, tetapi `CORS_ORIGIN=https://<frontend>.vercel.app`.
+4. Deploy, tes `https://<backend>.vercel.app/api/health`.
+5. Jalankan `npx prisma migrate deploy` dari lokal.
+
+Catatan serverless: jangan menyimpan file permanen di filesystem function;
+wajib `STORAGE_DRIVER=supabase`; ZIP 30 × 10 MB bisa berat.
+
+### 10.4 Alternatif frontend → Vercel
+
+1. Import repo, **Root Directory** `frontend`.
+2. Framework preset Vite; build `npm run build`; output `dist`.
+3. Env `VITE_API_URL=https://<backend>/api`.
+4. Tambahkan rewrite SPA `/(.*) → /index.html` di project Vercel (setara
+   `_redirects` Cloudflare).
+
+### 10.5 Domain custom & cookie
+
+Sangat disarankan memakai satu registrable domain:
+
+- Pages: `app.domain.com`
+- Render: `api.domain.com`
+
+Keduanya same-site, sehingga cookie bisa `SameSite=Lax` dan tidak terkena
+pemblokiran cookie pihak ketiga. Jika memakai `*.pages.dev` + `*.onrender.com`,
+wajib `SameSite=None; Secure` dan sebagian browser (Safari/Chrome) bisa
+memblokir cookie sehingga login tampak berhasil tetapi langsung 401.
+
+### 10.6 Checklist deployment
+
+- [ ] `DATABASE_URL` memakai pooler, `DIRECT_URL` direct/session pooler
 - [ ] `JWT_SECRET` acak ≥ 32 karakter
 - [ ] `CORS_ORIGIN` persis domain frontend (tanpa trailing slash)
-- [ ] Cookie `SameSite=None` + `Secure` untuk beda domain
+- [ ] Cookie `SameSite=None` + `Secure` untuk beda site, atau `Lax` untuk domain custom
 - [ ] Bucket Supabase privat
 - [ ] `STORAGE_DRIVER=supabase` dan service role key hanya di backend
-- [ ] Migration sudah dijalankan
+- [ ] Migration + migrasi data sudah dijalankan
+- [ ] `frontend/public/_redirects` ikut ter-build di `dist`
 - [ ] Login, upload, gambar, download ZIP, hapus foto/album diuji di produksi
 
 ---
@@ -496,9 +549,9 @@ Gunakan checklist lengkap di [`MIGRATION_PLAN.md`](./MIGRATION_PLAN.md) bagian 1
 | `Prisma Client did not initialize` | Jalankan `npx prisma generate` saat build |
 | Login sukses tapi langsung 401 | Cookie diblokir; cek `SameSite`, `Secure`, CORS credentials |
 | CORS error | `CORS_ORIGIN` harus persis origin frontend |
-| Upload 413 | Naikkan batas Vercel/Express atau turunkan `MAX_FILE_SIZE_MB` |
+| Upload 413 | Naikkan batas reverse proxy/Express atau turunkan `MAX_FILE_SIZE_MB` |
 | Gambar 404 | File tidak ada di storage; cek `path` dan bucket/key |
-| ZIP gagal di Vercel | Terlalu besar/timeout; kurangi jumlah/ukuran foto |
+| ZIP gagal/timeout | Terlalu besar atau RAM terbatas; kurangi jumlah/ukuran foto |
 | `$2y$` tidak dikenali | Gunakan bcryptjs (sudah dipakai); jangan ganti ke library lain |
 | Tanggal bergeser | Frontend memformat date-only dengan UTC; jangan pakai `toLocaleDateString` lokal |
 
@@ -509,7 +562,7 @@ Gunakan checklist lengkap di [`MIGRATION_PLAN.md`](./MIGRATION_PLAN.md) bagian 1
 - Registrasi publik, role/permission, dan reset password tidak ada di proyek
   Laravel asli, jadi tidak ditambahkan.
 - `sessions`, `cache`, `jobs`, dan `failed_jobs` Laravel tidak dimigrasikan karena
-  merupakan infrastruktur framework; digantikan JWT dan deployment serverless.
+  merupakan infrastruktur framework; digantikan JWT dan deployment terpisah.
 - `password_reset_tokens` dibuat untuk kompatibilitas skema, belum ada endpoint.
 - Rate limit in-memory tidak shared antar instance.
 - File lama yang hilang tidak dapat dipulihkan oleh script; hanya dilaporkan.
