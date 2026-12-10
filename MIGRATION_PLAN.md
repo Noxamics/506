@@ -401,6 +401,7 @@ karena itu batas produksi diturunkan menjadi 10 file / 60 MB total.
 - [x] Unit test Worker lulus (`npm run test:worker`)
 - [x] E2E Worker lokal lulus (`cloudflare/tests/e2e.mjs`)
 - [ ] `wrangler login` + `npm run cf:create-kv` — dijalankan pengguna
-- [ ] `wrangler secret put AUTH_SECRET` — dijalankan pengguna
+- [ ] Deploy pertama (`npm run deploy`) agar Worker terdaftar
+- [ ] `wrangler secret put AUTH_SECRET` — dijalankan pengguna, lalu verifikasi login
 - [ ] Deploy produksi + verifikasi `/api/health`, login, upload, ZIP, deep link
 - [x] Environment variables dan secret terdokumentasi di `README.md`

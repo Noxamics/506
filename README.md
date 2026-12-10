@@ -334,21 +334,33 @@ npx wrangler kv namespace create SITE
 # salin id ke "kv_namespaces" di wrangler.jsonc
 ```
 
-### 9.2 Set secret
+### 9.2 Deploy pertama
 
 ```bash
-npx wrangler secret put AUTH_SECRET
-# masukkan string acak minimal 32 karakter
-```
-
-### 9.3 Build dan deploy
-
-```bash
-npm run build
 npm run deploy
 ```
 
-Atau sekaligus:
+`npm run deploy` menjalankan build React lalu `wrangler deploy`. Pada tahap ini
+Worker sudah terunggah, tetapi login belum bisa dipakai karena `AUTH_SECRET`
+belum ada. Deploy pertama ini diperlukan agar Worker ada di akun Cloudflare.
+
+### 9.3 Set secret
+
+```bash
+# buat secret acak (64 karakter hex)
+node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+
+npx wrangler secret put AUTH_SECRET
+# tempel hasil perintah pertama saat diminta
+```
+
+Secret langsung berlaku tanpa deploy ulang. Jika ingin mengganti secret nanti,
+ulangi `wrangler secret put AUTH_SECRET` (semua sesi lama otomatis tidak valid).
+
+> Jika `wrangler secret put` dijalankan sebelum Worker pernah di-deploy, Wrangler
+> bisa menolak dengan "Worker not found". Jalankan `npm run deploy` lebih dulu.
+
+### 9.4 Build dan deploy berikutnya
 
 ```bash
 npm run deploy
@@ -361,7 +373,7 @@ terlihat seperti:
 https://506-archive.<subdomain>.workers.dev
 ```
 
-### 9.4 Verifikasi
+### 9.5 Verifikasi
 
 - `https://<worker-domain>/api/health` → `{"status":"ok",...}`
 - Buka `/`, login dengan akun lama.
@@ -369,13 +381,13 @@ https://506-archive.<subdomain>.workers.dev
 - Upload foto, lihat gambar, unduh ZIP, hapus foto/album.
 - Cek KV di dashboard Cloudflare: key `state` dan `uploads/...`.
 
-### 9.5 Custom domain
+### 9.6 Custom domain
 
 Di dashboard Worker → **Settings → Domains & Routes** → tambahkan
 `app.domain.com`. Karena frontend dan API satu Worker, cookie tetap
 `SameSite=Lax` dan tidak ada CORS.
 
-### 9.6 Setelah mengubah seed/data lama
+### 9.7 Setelah mengubah seed/data lama
 
 ```bash
 SEED_DATABASE_URL=postgresql://... npm run seed:cloudflare
@@ -386,7 +398,7 @@ npm run deploy
 Seed hanya dipakai saat KV belum punya key `state`. Jika KV sudah berisi data,
 seed baru tidak menimpa data yang sedang berjalan.
 
-### 9.7 Paket gratis vs berbayar
+### 9.8 Paket gratis vs berbayar
 
 | Fitur | Free | Paid |
 |---|---|---|
